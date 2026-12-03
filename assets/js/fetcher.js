@@ -6,6 +6,8 @@
     CACHE_TTL_MS,
     FETCH_TIMEOUT_MS,
     FETCH_RETRIES,
+    CUSTOM_PROXY_URL,
+    PROXY_TEMPLATES,
     LEAGUES
   } = window.BK_CONFIG;
   const { loadJson, saveJson } = window.BK_STORAGE;
@@ -94,7 +96,22 @@
     });
   }
 
-  async function fetchJsonWithRetry(url, retries) {
+  function buildCandidateUrls(directUrl) {
+    const encoded = encodeURIComponent(directUrl);
+    const list = [directUrl];
+    if (CUSTOM_PROXY_URL && CUSTOM_PROXY_URL.trim().length > 0) {
+      const base = CUSTOM_PROXY_URL.trim();
+      list.push(base.includes("{ENCODED_URL}") ? base.replace("{ENCODED_URL}", encoded) : `${base}${encoded}`);
+    }
+    if (Array.isArray(PROXY_TEMPLATES)) {
+      PROXY_TEMPLATES.forEach(tpl => {
+        list.push(tpl.replace("{ENCODED_URL}", encoded));
+      });
+    }
+    return list;
+  }
+
+  async function fetchSingleUrlWithRetry(url, retries) {
     let lastErr = null;
     for (let attempt = 0; attempt <= retries; attempt++) {
       const controller = new AbortController();
@@ -106,94 +123,114 @@
         return await res.json();
       } catch (err) {
         clearTimeout(timer);
-        lastErr = err;
+        lastErr = err && err.name === "AbortError" ? new Error("TIMEOUT") : (err || new Error("NETWORK_ERR"));
       }
     }
-    throw lastErr || new Error("FETCH_FAILED");
+    throw lastErr;
+  }
+
+  async function fetchJsonMultiRoute(directUrl, retries) {
+    const urls = buildCandidateUrls(directUrl);
+    let lastReason = "NETWORK/CORS";
+    for (let i = 0; i < urls.length; i++) {
+      try {
+        const json = await fetchSingleUrlWithRetry(urls[i], retries);
+        const routeTag = i === 0 ? "ESPN API Langsung" : i === 1 && CUSTOM_PROXY_URL ? "Worker Pribadi" : `Proxy Cadangan #${i}`;
+        return { data: json, route: routeTag, reason: null };
+      } catch (err) {
+        lastReason = err && err.message ? err.message : "NETWORK/CORS";
+      }
+    }
+    return { data: null, route: null, reason: lastReason };
+  }
+
+  function mapEventsToMatches(events, league) {
+    return events.map(ev => {
+      const comp = Array.isArray(ev.competitions) && ev.competitions[0] ? ev.competitions[0] : {};
+      const competitors = Array.isArray(comp.competitors) ? comp.competitors : [];
+      const homeComp = competitors.find(c => c.homeAway === "home") || competitors[0] || {};
+      const awayComp = competitors.find(c => c.homeAway === "away") || competitors[1] || {};
+
+      const homeTeamObj = homeComp.team || {};
+      const awayTeamObj = awayComp.team || {};
+
+      const homeName = homeTeamObj.displayName || homeTeamObj.shortDisplayName || "Tim Kandang";
+      const awayName = awayTeamObj.displayName || awayTeamObj.shortDisplayName || "Tim Tandang";
+      const homeShort = homeTeamObj.abbreviation || homeTeamObj.shortDisplayName || homeName.slice(0, 3).toUpperCase();
+      const awayShort = awayTeamObj.abbreviation || awayTeamObj.shortDisplayName || awayName.slice(0, 3).toUpperCase();
+
+      const homeLogo = homeTeamObj.logo || (Array.isArray(homeTeamObj.logos) && homeTeamObj.logos[0]?.href) || "";
+      const awayLogo = awayTeamObj.logo || (Array.isArray(awayTeamObj.logos) && awayTeamObj.logos[0]?.href) || "";
+
+      const statusInfo = parseMatchStatus(ev, comp);
+      const showScore = statusInfo.isLive || statusInfo.isFt || (homeComp.score !== undefined && homeComp.score !== "" && statusInfo.bucket !== "PRE");
+
+      const homeRecord = Array.isArray(homeComp.records) && homeComp.records[0]?.summary ? homeComp.records[0].summary : "";
+      const awayRecord = Array.isArray(awayComp.records) && awayComp.records[0]?.summary ? awayComp.records[0].summary : "";
+
+      const homeData = {
+        id: homeTeamObj.id || homeName,
+        name: homeName,
+        shortName: homeShort,
+        logo: homeLogo,
+        score: showScore ? homeComp.score : null,
+        form: extractLeagueForm(homeComp),
+        record: homeRecord
+      };
+
+      const awayData = {
+        id: awayTeamObj.id || awayName,
+        name: awayName,
+        shortName: awayShort,
+        logo: awayLogo,
+        score: showScore ? awayComp.score : null,
+        form: extractLeagueForm(awayComp),
+        record: awayRecord
+      };
+
+      const kickIso = ev.date || comp.date || "";
+      const lineupConfirmed = Array.isArray(comp.rosters) && comp.rosters.length > 0;
+      const venueName = comp?.venue?.fullName || "";
+
+      return {
+        id: String(ev.id || `${league.id}_${homeName}_${awayName}_${kickIso}`),
+        leagueId: league.id,
+        leagueName: league.name,
+        leagueShort: league.short,
+        leagueGroup: league.group,
+        leagueColor: league.color,
+        leaguePriority: league.priority,
+        kickIso,
+        kickWib: formatKickoffWib(kickIso),
+        wibHour: getWibHour(kickIso),
+        venue: venueName,
+        statusBucket: statusInfo.bucket,
+        statusLabel: statusInfo.label,
+        isLive: statusInfo.isLive,
+        isFt: statusInfo.isFt,
+        lineupConfirmed,
+        home: homeData,
+        away: awayData,
+        quickNote: buildQuickNote(homeData, awayData, league, statusInfo),
+        nugget: buildDataNugget(homeData, awayData)
+      };
+    });
   }
 
   async function fetchLeagueScoreboard(league, dateKey) {
     const prevDate = shiftDateKey(dateKey, -1).replace(/-/g, "");
     const nextDate = shiftDateKey(dateKey, 1).replace(/-/g, "");
-    const url = `https://site.api.espn.com/apis/site/v2/sports/soccer/${league.id}/scoreboard?dates=${prevDate}-${nextDate}`;
+    const directUrl = `https://site.api.espn.com/apis/site/v2/sports/soccer/${league.id}/scoreboard?dates=${prevDate}-${nextDate}`;
 
-    try {
-      const data = await fetchJsonWithRetry(url, FETCH_RETRIES);
-      const events = Array.isArray(data?.events) ? data.events : [];
-
-      return events.map(ev => {
-        const comp = Array.isArray(ev.competitions) && ev.competitions[0] ? ev.competitions[0] : {};
-        const competitors = Array.isArray(comp.competitors) ? comp.competitors : [];
-        const homeComp = competitors.find(c => c.homeAway === "home") || competitors[0] || {};
-        const awayComp = competitors.find(c => c.homeAway === "away") || competitors[1] || {};
-
-        const homeTeamObj = homeComp.team || {};
-        const awayTeamObj = awayComp.team || {};
-
-        const homeName = homeTeamObj.displayName || homeTeamObj.shortDisplayName || "Tim Kandang";
-        const awayName = awayTeamObj.displayName || awayTeamObj.shortDisplayName || "Tim Tandang";
-        const homeShort = homeTeamObj.abbreviation || homeTeamObj.shortDisplayName || homeName.slice(0, 3).toUpperCase();
-        const awayShort = awayTeamObj.abbreviation || awayTeamObj.shortDisplayName || awayName.slice(0, 3).toUpperCase();
-
-        const homeLogo = homeTeamObj.logo || (Array.isArray(homeTeamObj.logos) && homeTeamObj.logos[0]?.href) || "";
-        const awayLogo = awayTeamObj.logo || (Array.isArray(awayTeamObj.logos) && awayTeamObj.logos[0]?.href) || "";
-
-        const statusInfo = parseMatchStatus(ev, comp);
-        const showScore = statusInfo.isLive || statusInfo.isFt || (homeComp.score !== undefined && homeComp.score !== "" && statusInfo.bucket !== "PRE");
-
-        const homeRecord = Array.isArray(homeComp.records) && homeComp.records[0]?.summary ? homeComp.records[0].summary : "";
-        const awayRecord = Array.isArray(awayComp.records) && awayComp.records[0]?.summary ? awayComp.records[0].summary : "";
-
-        const homeData = {
-          id: homeTeamObj.id || homeName,
-          name: homeName,
-          shortName: homeShort,
-          logo: homeLogo,
-          score: showScore ? homeComp.score : null,
-          form: extractLeagueForm(homeComp),
-          record: homeRecord
-        };
-
-        const awayData = {
-          id: awayTeamObj.id || awayName,
-          name: awayName,
-          shortName: awayShort,
-          logo: awayLogo,
-          score: showScore ? awayComp.score : null,
-          form: extractLeagueForm(awayComp),
-          record: awayRecord
-        };
-
-        const kickIso = ev.date || comp.date || "";
-        const lineupConfirmed = Array.isArray(comp.rosters) && comp.rosters.length > 0;
-        const venueName = comp?.venue?.fullName || "";
-
-        return {
-          id: String(ev.id || `${league.id}_${homeName}_${awayName}_${kickIso}`),
-          leagueId: league.id,
-          leagueName: league.name,
-          leagueShort: league.short,
-          leagueGroup: league.group,
-          leagueColor: league.color,
-          leaguePriority: league.priority,
-          kickIso,
-          kickWib: formatKickoffWib(kickIso),
-          wibHour: getWibHour(kickIso),
-          venue: venueName,
-          statusBucket: statusInfo.bucket,
-          statusLabel: statusInfo.label,
-          isLive: statusInfo.isLive,
-          isFt: statusInfo.isFt,
-          lineupConfirmed,
-          home: homeData,
-          away: awayData,
-          quickNote: buildQuickNote(homeData, awayData, league, statusInfo),
-          nugget: buildDataNugget(homeData, awayData)
-        };
-      });
-    } catch (_) {
-      return [];
+    const res = await fetchJsonMultiRoute(directUrl, FETCH_RETRIES);
+    if (!res.data) {
+      return { matches: [], route: null, reason: res.reason || "NETWORK/CORS" };
     }
+    const events = Array.isArray(res.data?.events) ? res.data.events : [];
+    if (events.length === 0) {
+      return { matches: [], route: res.route, reason: "0_EVENTS" };
+    }
+    return { matches: mapEventsToMatches(events, league), route: res.route, reason: null };
   }
 
   function cleanExpiredCache() {
@@ -216,7 +253,7 @@
     const now = Date.now();
 
     if (!forceRefresh && cached && Array.isArray(cached.matches) && (now - cached.ts < CACHE_TTL_MS)) {
-      onLoaded(cached.matches, cached.ts, true);
+      onLoaded(cached.matches, cached.ts, { mode: "cache", route: cached.route || "Cache Lokal" });
       return;
     }
 
@@ -224,7 +261,10 @@
     if (statusEl) statusEl.textContent = "Last Updated: Menyinkronkan data...";
 
     const results = await Promise.all(LEAGUES.map(lg => fetchLeagueScoreboard(lg, dateKey)));
-    const flat = results.flat();
+    const flat = results.flatMap(r => r.matches);
+    const activeRoutes = [...new Set(results.map(r => r.route).filter(Boolean))];
+    const errorReasons = [...new Set(results.map(r => r.reason).filter(Boolean))];
+    const primaryReason = errorReasons.length > 0 ? errorReasons[0] : "0_EVENTS";
 
     const seen = new Set();
     const deduped = [];
@@ -248,15 +288,17 @@
     });
     const finalList = exactWib.length > 0 ? exactWib : deduped;
 
+    const routeLabel = activeRoutes.length > 0 ? activeRoutes.join(", ") : "ESPN API";
+
     if (finalList.length > 0) {
-      store[dateKey] = { ts: now, matches: finalList };
+      store[dateKey] = { ts: now, matches: finalList, route: routeLabel };
       saveJson(CACHE_KEY, store);
-      onLoaded(finalList, now, false);
+      onLoaded(finalList, now, { mode: "live", route: routeLabel });
     } else if (cached && Array.isArray(cached.matches) && cached.matches.length > 0) {
-      onLoaded(cached.matches, cached.ts, true);
+      onLoaded(cached.matches, cached.ts, { mode: "cache", route: cached.route || "Cache Lokal", reason: primaryReason });
     } else {
       const fb = buildFallbackMatches(dateKey);
-      onLoaded(fb, now, "fallback");
+      onLoaded(fb, now, { mode: "fallback", reason: primaryReason });
     }
   }
 

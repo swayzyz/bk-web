@@ -563,7 +563,9 @@
     `;
   }
 
-  function applyLoadedMatches(list, ts, fromCache) {
+  function applyLoadedMatches(list, ts, meta) {
+    const info = typeof meta === "string" ? { mode: meta } : (meta || { mode: "fallback" });
+    const mode = info.mode;
     const now = Date.now();
     const updatedPrev = { ...state.prevScores };
     list.forEach(m => {
@@ -588,21 +590,25 @@
         }).format(new Date(ts)).replace(/\./g, ":")
       : "--:--:--";
 
-    const isLiveFeed = fromCache === false || fromCache === true;
-    const tagStr = fromCache === "fallback"
-      ? " (Pratinjau Lokal — jadwal ESPN kosong/terbatas)"
-      : fromCache
-        ? " (Cache ESPN)"
-        : " (ESPN API Langsung)";
+    let tagStr = " (ESPN API Langsung)";
+    if (mode === "fallback") {
+      tagStr = ` (Pratinjau Lokal — ${info.reason || "jadwal ESPN kosong/terbatas"})`;
+    } else if (mode === "cache") {
+      tagStr = info.reason
+        ? ` (Cache Lokal — update gagal: ${info.reason})`
+        : ` (Cache ${info.route || "ESPN"})`;
+    } else if (info.route) {
+      tagStr = ` (${info.route})`;
+    }
     document.getElementById("lastUpdatedText").textContent = `Last Updated: ${timeStr} WIB${tagStr}`;
 
     const badgeEl = document.getElementById("feedBadge");
     if (badgeEl) {
-      if (isLiveFeed) {
-        badgeEl.textContent = "Sumber: ESPN API";
+      if (mode === "live" || mode === "cache") {
+        badgeEl.textContent = mode === "live" ? `Sumber: ${info.route || "ESPN API"}` : "Sumber: Cache Lokal";
         badgeEl.className = "source-pill source-live";
       } else {
-        badgeEl.textContent = "Sumber: Pratinjau Lokal";
+        badgeEl.textContent = `Sumber: Pratinjau Lokal (${info.reason || "0_EVENTS"})`;
         badgeEl.className = "source-pill source-preview";
       }
     }

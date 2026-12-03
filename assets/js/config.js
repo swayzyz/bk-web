@@ -10,6 +10,11 @@
     CACHE_TTL_MS: 1000 * 60 * 15,
     FETCH_TIMEOUT_MS: 8000,
     FETCH_RETRIES: 1,
+    CUSTOM_PROXY_URL: "",
+    PROXY_TEMPLATES: [
+      "https://api.allorigins.win/raw?url={ENCODED_URL}",
+      "https://corsproxy.io/?{ENCODED_URL}"
+    ],
     LEAGUES: [
       // 6 Liga Besar
       { id: "eng.1", name: "Premier League", short: "EPL", group: "major", color: "#8b5cf6", priority: 10 },
