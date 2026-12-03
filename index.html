@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="id" data-theme="dark" data-compact="0">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Ball Knowledge (BK) — Ruang Analisis Taktik & Jadwal</title>
+  <link rel="stylesheet" href="assets/css/styles.css" />
+</head>
+<body>
+<div class="app-wrap">
+  <!-- 1. HEADER & TEMA -->
+  <header class="top-header">
+    <div class="brand-row">
+      <div class="brand-left">
+        <div class="bk-badge">BK</div>
+        <div>
+          <div class="brand-title">Ball Knowledge</div>
+          <div class="brand-sub">Ruang Analisis Taktik, Peluang &amp; Evaluasi Laga</div>
+        </div>
+      </div>
+      <div class="wib-clock-box">
+        <div class="wib-time" id="wibClock">--:--:-- WIB</div>
+        <div class="wib-date" id="wibDate">Memuat tanggal WIB...</div>
+      </div>
+    </div>
+
+    <div class="controls-strip">
+      <button type="button" class="btn btn-primary" id="btnRefresh">↻ Update Data</button>
+      <button type="button" class="btn" id="btnThemeCycle" title="Ganti Tema">🌙 Tema: Gelap</button>
+      <button type="button" class="btn" id="btnCompact" title="Mode Ultra-Ringkas">⚡ Ringkas</button>
+      <button type="button" class="btn" id="btnCompareToggle" title="Bandingkan 2 Laga">⚖️ Bandingkan (0/2)</button>
+      <button type="button" class="btn" id="btnPortfolioToggle" title="Rekap Evaluasi & Catatan BK">📒 Jurnal BK</button>
+      <button type="button" class="btn" id="btnNextMatch" title="Lompat ke Laga Berikutnya">⏭ Laga Terdekat</button>
+    </div>
+
+    <div class="sync-meta">
+      <span id="lastUpdatedText">Last Updated: Belum disinkronkan</span>
+      <span class="source-pill source-preview" id="feedBadge">Sumber: Memeriksa...</span>
+      <span id="activeLeagueSummary">Semua Liga &amp; Kompetisi Aktif</span>
+    </div>
+  </header>
+
+  <!-- 2. TOMBOL BUKA-TUTUP JADWAL & PILIH LIGA -->
+  <div class="drawer-bar">
+    <button type="button" class="btn" id="btnToggleDateDrawer">📅 Jadwal &amp; Tanggal: <span id="selectedDateLabel">Hari Ini</span></button>
+    <button type="button" class="btn" id="btnToggleLeagueDrawer">🏆 Pilih Liga (<span id="selectedLeagueCount">13</span>)</button>
+  </div>
+
+  <!-- PANEL TANGGAL 14 HARI + CEPAT -->
+  <section class="drawer-panel" id="dateDrawer">
+    <div class="panel-title">Navigasi Tanggal (Zona Waktu WIB)</div>
+    <div class="quick-dates">
+      <button type="button" class="pill" data-offset="-1">Kemarin</button>
+      <button type="button" class="pill active" data-offset="0">Hari Ini</button>
+      <button type="button" class="pill" data-offset="1">Besok</button>
+      <button type="button" class="pill" data-offset="7">+7 Hari</button>
+    </div>
+    <div class="date-grid" id="dateGrid"></div>
+  </section>
+
+  <!-- PANEL PILIH LIGA (6 LIGA BESAR VS KOMPETISI BESAR) -->
+  <section class="drawer-panel" id="leagueDrawer">
+    <div class="panel-head-row">
+      <div class="panel-title" style="margin:0;">Cakupan Liga &amp; Kompetisi</div>
+      <div class="panel-actions-row">
+        <button type="button" class="mini-btn" id="btnSelectAllLeagues">Pilih Semua</button>
+        <button type="button" class="mini-btn" id="btnFocusMode">Mode Fokus 1 Liga: OFF</button>
+      </div>
+    </div>
+
+    <div class="league-group-label">6 Liga Besar</div>
+    <div class="league-chips" id="majorLeaguesChips"></div>
+
+    <div class="league-group-label">Kompetisi Besar</div>
+    <div class="league-chips" id="cupLeaguesChips"></div>
+  </section>
+
+  <!-- PANEL JURNAL & REKAP EVALUASI BK -->
+  <section class="drawer-panel" id="portfolioDrawer">
+    <div class="panel-head-row" style="margin-bottom:8px;">
+      <div class="panel-title" style="margin:0;">📒 Jurnal Evaluasi Before vs After (BK)</div>
+      <div class="panel-actions-row">
+        <button type="button" class="mini-btn" id="btnExportNotes">📋 Salin Rekap</button>
+        <button type="button" class="mini-btn" id="btnClosePortfolio">✕ Tutup</button>
+      </div>
+    </div>
+    <div id="portfolioBody"></div>
+  </section>
+
+  <!-- KOTAK BANDINGKAN 2 LAGA -->
+  <section class="compare-box" id="compareBox">
+    <div class="panel-head-row" style="margin:0;">
+      <strong style="font-size:12px; color:var(--accent);">⚖️ Perbandingan Cepat 2 Laga</strong>
+      <button type="button" class="mini-btn" id="btnClearCompare">Reset</button>
+    </div>
+    <div class="compare-grid" id="compareGrid"></div>
+  </section>
+
+  <!-- PENCARIAN & FILTER STATUS -->
+  <section class="filter-card">
+    <input type="search" class="search-input" id="searchInput" placeholder="Cari tim, liga, atau status (contoh: Arsenal UCL, Serie A LIVE, FT)..." />
+    <div class="status-pills">
+      <button type="button" class="pill active" data-filter="ALL">Semua Laga</button>
+      <button type="button" class="pill" data-filter="LIVE">Sedang LIVE</button>
+      <button type="button" class="pill" data-filter="FT">Selesai FT</button>
+      <button type="button" class="pill" data-filter="NONZERO">Sembunyikan 0-0 / Belum Mulai</button>
+      <button type="button" class="pill" data-filter="WATCHLIST">★ Watchlist</button>
+      <button type="button" class="pill" data-filter="NOTED">📝 Ada Catatan</button>
+    </div>
+  </section>
+
+  <!-- KEPADATAN JADWAL & SOROTAN LAGA UTAMA -->
+  <div class="info-strip" id="densityStrip">
+    <span>Memuat kepadatan jadwal WIB...</span>
+    <span id="matchCountBadge">0 laga</span>
+  </div>
+
+  <div class="highlight-banner" id="highlightBanner" style="display:none;"></div>
+
+  <!-- DAFTAR PERTANDINGAN -->
+  <main class="match-list" id="matchList">
+    <div class="empty-state">Menyiapkan jadwal pertandingan...</div>
+  </main>
+</div>
+
+<!-- MODAL DETAIL 3 TAB -->
+<div class="modal-backdrop" id="detailModal" aria-hidden="true">
+  <div class="modal-sheet" role="dialog" aria-modal="true">
+    <div class="modal-head">
+      <div>
+        <h3 class="modal-title" id="modalTitle">Detail Pertandingan</h3>
+        <div class="modal-sub" id="modalSub">Memuat analisis...</div>
+      </div>
+      <button type="button" class="mini-btn" id="btnCloseModal">✕ Tutup</button>
+    </div>
+
+    <div class="tab-bar">
+      <button type="button" class="tab-btn active" data-tab="reasoning">🧠 Penalaran</button>
+      <button type="button" class="tab-btn" data-tab="outcomes">📊 Peluang &amp; Kejadian</button>
+      <button type="button" class="tab-btn" data-tab="eval">📝 Konteks &amp; Evaluasi</button>
+    </div>
+
+    <div id="modalTabContent"></div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script src="assets/js/config.js"></script>
+<script src="assets/js/engine.js"></script>
+<script src="assets/js/fetcher.js"></script>
+<script src="assets/js/ui.js"></script>
+<script src="assets/js/app.js"></script>
+</body>
+</html>
